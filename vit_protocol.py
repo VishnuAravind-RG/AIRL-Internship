@@ -25,6 +25,42 @@ def split(labels, seed, per_class):
     return train, validation, max(range(10), key=lambda c: len(groups[c]))
 
 
+def evaluate(batches, majority):
+    """Consume (labels, predictions) batches once, keeping only a 10x10 matrix."""
+    from itertools import zip_longest
+
+    if type(majority) is not int or not 0 <= majority < 10:
+        raise ValueError("Expected a training majority class in 0..9")
+    matrix = [[0] * 10 for _ in range(10)]
+    for labels, predictions in batches:
+        for actual, predicted in zip_longest(labels, predictions):
+            if actual is None or predicted is None:
+                raise ValueError("Missing label or prediction in evaluation batch")
+            if any(type(x) is not int or not 0 <= x < 10 for x in (actual, predicted)):
+                raise ValueError("Expected integer CIFAR-10 class IDs in 0..9")
+            matrix[actual][predicted] += 1
+    sizes = list(map(sum, matrix))
+    count = sum(sizes)
+    if not count:
+        raise ValueError("No examples to evaluate")
+    recalls = [100 * matrix[i][i] / n if n else None for i, n in enumerate(sizes)]
+    present = [v for v in recalls if v is not None]
+    return dict(samples=count, confusion=matrix, support=sizes, recall_pct=recalls,
+                accuracy_pct=100 * sum(row[i] for i, row in enumerate(matrix)) / count,
+                balanced_accuracy_pct=sum(present) / len(present),
+                majority_class=majority, baseline_pct=100 * sizes[majority] / count)
+
+
+def predict_batches(model, loader, device):
+    model.eval()
+    with torch.no_grad():
+        for images, labels in loader:
+            logits = model(images.to(device))
+            if not torch.isfinite(logits).all().item():
+                raise ValueError("Non-finite test logits")
+            yield labels.tolist(), logits.argmax(dim=1).cpu().tolist()
+
+
 def run(config, seed):
     """Generated script entry point. Uses the notebook's model and epoch functions."""
     import copy
@@ -67,10 +103,9 @@ def run(config, seed):
 
     model.load_state_dict(weights)
     test = torchvision.datasets.CIFAR10('./data', train=False, transform=clean, download=False)
-    accuracy = test_epoch(model, DataLoader(test, batch_size=batch), device)
-    baseline = 100 * test.targets.count(majority) / len(test)
-    print(f"Selected epoch {selected}, validation {best:.2f}%, test {accuracy:.2f}%, "
-          f"majority baseline {baseline:.2f}%")
+    report = evaluate(predict_batches(model, DataLoader(test, batch_size=batch), device), majority)
+    report.update(seed=seed, selected_epoch=selected, validation_pct=best)
+    print(json.dumps(report, sort_keys=True))
 
 
 def build(notebook, seed):
@@ -87,12 +122,13 @@ def build(notebook, seed):
                                                     for t in n.targets)]
     if len(configs) != 1 or configs[0].get("num_classes") != 10:
         raise ValueError("Expected one literal CIFAR-10 config in main")
-    parts = ["# Derived from the AIRL Q1 notebook. Review before running.", "import random"]
+    parts = ["# Derived from the AIRL Q1 notebook. Review before running.", "import random", "import json"]
     for node in tree.body:
         if isinstance(node, (ast.Import, ast.ImportFrom, ast.ClassDef)) or (
                 isinstance(node, ast.FunctionDef) and node.name in required - {"main"}):
             parts.append(ast.get_source_segment(source, node))
-    parts.extend([inspect.getsource(split), inspect.getsource(run),
+    parts.extend([inspect.getsource(split), inspect.getsource(evaluate),
+                  inspect.getsource(predict_batches), inspect.getsource(run),
                   f"if __name__ == '__main__':\n    run({configs[0]!r}, {seed})\n"])
     script = "\n\n".join(parts)
     compile(script, "vit_run.py", "exec")
@@ -103,6 +139,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--output", type=Path, help="New Python file for the training run")
+    parser.add_argument("--demo-report", action="store_true", help="Score five synthetic predictions")
     args = parser.parse_args()
     if not 0 <= args.seed < 2**32:
         parser.error("Seed must be in 0..4294967295")
@@ -111,6 +148,9 @@ def main():
         train, valid, baseline = split(list(range(10)) * 4, args.seed, 1)
         print(f"Q1 compiled. Synthetic split: {len(train)} train, {len(valid)} validation, "
               f"majority class {baseline}")
+        if args.demo_report:
+            fixture = [([0, 0, 0], [0, 0, 1]), ([1, 2], [1, 1])]
+            print(json.dumps(evaluate(fixture, baseline), sort_keys=True))
         if args.output:
             with args.output.open("x", encoding="utf-8") as out:
                 out.write(script)

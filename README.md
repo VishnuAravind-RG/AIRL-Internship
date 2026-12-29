@@ -66,3 +66,9 @@ The script reuses Q1's transformer, training step and scheduler. It holds out 50
 - Dependent on text prompt clarity and specificity
 - May struggle with fine details or transparent objects
 - Performance varies with object size and background complexity
+
+### Inspect class errors without training
+
+From the root with Python 3.10+, run `python vit_protocol.py --demo-report` and `python -m unittest test_vit_protocol`. The first command compiles Q1 and prints a synthetic JSON report after the split summary. Five examples give 60% accuracy and the same majority baseline, yet class 2 has zero recall. Balanced accuracy is about 55.56% because each represented class gets equal weight.
+
+The generated training script prints the same report format after validation selection, with the seed, selected epoch and validation score. Rows of `confusion` are true CIFAR-10 IDs and columns are predictions. `support` counts examples by true class. Classes without examples have null recall and are excluded from balanced accuracy. The baseline always predicts the training majority. The evaluator accumulates counts batch by batch in one test pass and rejects empty, mismatched or invalid labels and predictions. The demo scores are fixture checks only.
